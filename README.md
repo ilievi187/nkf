@@ -10,6 +10,7 @@
 
 ## Features
 - **Dolphin-Style Split View (`F3`) & Tabs (`Ctrl+T`)**: Work across two folders side by side with 1-click copy/move between panes.
+- **Independent Pane Sorting**: Sort each pane separately by natural name, modified date, size or file type in both list and grid view. Toggle ascending/descending and folders first; preferences survive restarts and split-view toggles. Directory sizes are not recursively calculated.
 - **Quick Look (`Space`)**: Instant inline preview of images, code, Markdown, JSON, logs, and folders without leaving the file manager.
 - **Blazing-Fast Rust Search & Quick Filter (`/`)**: Filter current folder instantly or search recursively across subfolders.
 - **Smart Batch Rename**: Rename dozens of files at once (find/replace, prefix, suffix, sequential numbering) with live preview.

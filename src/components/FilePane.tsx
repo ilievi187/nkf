@@ -20,6 +20,8 @@ import {
   Loader2,
   X,
   GitBranch,
+  ArrowUpDown,
+  ArrowDown,
 } from "lucide-react";
 import {
   fmtBytes,
@@ -35,7 +37,8 @@ import {
 
 export type ViewMode = "list" | "grid";
 export type IconSet = "native" | "vibrant" | "classic" | "minimal";
-type SortKey = "name" | "size" | "modified";
+import { sortEntries, fileType, type SortKey, type SortOptions } from "../lib/sort";
+const SORT_LABELS: Record<SortKey, string> = { name: "Name", modified: "Date modified", size: "Size", type: "Type" };
 
 interface FilePaneProps {
   paneId: "left" | "right";
@@ -45,6 +48,9 @@ interface FilePaneProps {
   historyIdx: number;
   showHidden: boolean;
   viewMode: ViewMode;
+  sort: SortOptions;
+  onSortChange: (next: SortOptions) => void;
+  onEntriesChange: (entries: FileEntry[]) => void;
   iconSet: IconSet;
   refreshTick: number;
   selectedPaths: Set<string>;
@@ -189,12 +195,16 @@ const GridThumbnail: React.FC<{ entry: FileEntry; iconSet: IconSet }> = ({ entry
 };
 
 export const FilePane: React.FC<FilePaneProps> = ({
+  paneId,
   isActive,
   path,
   history,
   historyIdx,
   showHidden,
   viewMode,
+  sort,
+  onSortChange,
+  onEntriesChange,
   iconSet,
   refreshTick,
   selectedPaths,
@@ -223,9 +233,8 @@ export const FilePane: React.FC<FilePaneProps> = ({
   const [searchResults, setSearchResults] = useState<FileEntry[] | null>(null);
   const [searching, setSearching] = useState(false);
 
-  const [sortKey, setSortKey] = useState<SortKey>("name");
-  const [sortAsc, setSortAsc] = useState(true);
-  const lastClickedIdx = useRef<number | null>(null);
+  const { key: sortKey, ascending: sortAsc } = sort;
+  const lastClickedPath = useRef<string | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const justMarqueeRef = useRef(false);
   const [marquee, setMarquee] = useState<{
@@ -236,6 +245,7 @@ export const FilePane: React.FC<FilePaneProps> = ({
   } | null>(null);
 
   useEffect(() => {
+    lastClickedPath.current = null;
     setPathInput(path);
     setSearchResults(null);
     setFilterText("");
@@ -291,23 +301,19 @@ export const FilePane: React.FC<FilePaneProps> = ({
     const q = !deepSearch ? filterText.trim().toLowerCase() : "";
     const filtered = q ? source.filter((e) => e.name.toLowerCase().includes(q)) : source;
 
-    return [...filtered].sort((a, b) => {
-      if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
-      let cmp = 0;
-      if (sortKey === "name") cmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
-      else if (sortKey === "size") cmp = a.size - b.size;
-      else cmp = a.modified_ms - b.modified_ms;
-      return sortAsc ? cmp : -cmp;
-    });
-  }, [entries, searchResults, deepSearch, filterText, sortKey, sortAsc]);
+    return sortEntries(filtered, sort);
+  }, [entries, searchResults, deepSearch, filterText, sort]);
+
+  useEffect(() => { onEntriesChange(displayed); }, [displayed, onEntriesChange]);
 
   const handleRowClick = (e: React.MouseEvent, entry: FileEntry, idx: number) => {
     onFocus();
     const next = new Set(selectedPaths);
-    if (e.shiftKey && lastClickedIdx.current !== null) {
+    const anchorIdx = lastClickedPath.current === null ? -1 : displayed.findIndex((item) => item.path === lastClickedPath.current);
+    if (e.shiftKey && anchorIdx >= 0) {
       const [start, end] = [
-        Math.min(lastClickedIdx.current, idx),
-        Math.max(lastClickedIdx.current, idx),
+        Math.min(anchorIdx, idx),
+        Math.max(anchorIdx, idx),
       ];
       for (let i = start; i <= end; i++) {
         next.add(displayed[i].path);
@@ -315,21 +321,17 @@ export const FilePane: React.FC<FilePaneProps> = ({
     } else if (e.ctrlKey || e.metaKey) {
       if (next.has(entry.path)) next.delete(entry.path);
       else next.add(entry.path);
-      lastClickedIdx.current = idx;
+      lastClickedPath.current = entry.path;
     } else {
       next.clear();
       next.add(entry.path);
-      lastClickedIdx.current = idx;
+      lastClickedPath.current = entry.path;
     }
     onSelectChange(next, displayed);
   };
 
   const toggleSort = (key: SortKey) => {
-    if (sortKey === key) setSortAsc((v) => !v);
-    else {
-      setSortKey(key);
-      setSortAsc(true);
-    }
+    onSortChange({ ...sort, key, ascending: key === sortKey ? !sortAsc : key !== "modified" });
   };
 
   const handleDragStart = (e: React.DragEvent, entry: FileEntry) => {
@@ -506,6 +508,34 @@ export const FilePane: React.FC<FilePaneProps> = ({
         </button>
       </div>
 
+      {/* Independent sorting, available in both list and grid views */}
+      <div data-sort-control className="px-2.5 py-1.5 border-b flex flex-wrap items-center gap-2 shrink-0 text-xs"
+        style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
+        <ArrowUpDown size={14} style={{ color: "var(--text-muted)" }} />
+        <label className="flex items-center gap-1.5">
+          <span style={{ color: "var(--text-muted)" }}>Sort by</span>
+          <select aria-label={paneId + " pane sort by"} value={sortKey}
+            onChange={(e) => onSortChange({ ...sort, key: e.target.value as SortKey, ascending: e.target.value === sortKey ? sortAsc : e.target.value !== "modified" })}
+            className="rounded border px-1.5 py-1 cursor-pointer"
+            style={{ background: "var(--surface-alt)", borderColor: "var(--border)", color: "var(--text)" }}>
+            {(Object.keys(SORT_LABELS) as SortKey[]).map((key) => <option key={key} value={key}>{SORT_LABELS[key]}</option>)}
+          </select>
+        </label>
+        <button type="button" onClick={() => onSortChange({ ...sort, ascending: !sortAsc })}
+          aria-label={paneId + " pane sort direction"}
+          title={sortAsc ? "Ascending — click for descending" : "Descending — click for ascending"}
+          className="flex items-center gap-1 px-2 py-1 rounded border cursor-pointer"
+          style={{ background: "var(--surface-alt)", borderColor: "var(--border)" }}>
+          {sortAsc ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
+          <span>{sortAsc ? "Ascending" : "Descending"}</span>
+        </button>
+        <label className="flex items-center gap-1.5 cursor-pointer" style={{ color: "var(--text-muted)" }}>
+          <input type="checkbox" checked={sort.foldersFirst} aria-label={paneId + " pane folders first"}
+            onChange={(e) => onSortChange({ ...sort, foldersFirst: e.target.checked })} />
+          Folders first
+        </label>
+      </div>
+
       {/* File List / Grid */}
       <div
         ref={scrollContainerRef}
@@ -640,17 +670,22 @@ export const FilePane: React.FC<FilePaneProps> = ({
               style={{ background: "var(--surface)", borderColor: "var(--border)", color: "var(--text-muted)" }}
             >
               <tr>
-                <th className="py-1.5 px-3 font-medium">
+                <th aria-sort={sortKey === "name" ? (sortAsc ? "ascending" : "descending") : "none"} className="py-1.5 px-3 font-medium">
                   <button type="button" onClick={() => toggleSort("name")} className="cursor-pointer hover:underline">
                     Name {sortKey === "name" ? (sortAsc ? "↑" : "↓") : ""}
                   </button>
                 </th>
-                <th className="py-1.5 px-3 font-medium w-24 text-right">
+                <th aria-sort={sortKey === "size" ? (sortAsc ? "ascending" : "descending") : "none"} className="py-1.5 px-3 font-medium w-24 text-right">
                   <button type="button" onClick={() => toggleSort("size")} className="cursor-pointer hover:underline">
                     Size {sortKey === "size" ? (sortAsc ? "↑" : "↓") : ""}
                   </button>
                 </th>
-                <th className="py-1.5 px-3 font-medium w-40 hidden sm:table-cell">
+                <th aria-sort={sortKey === "type" ? (sortAsc ? "ascending" : "descending") : "none"} className="py-1.5 px-3 font-medium w-20 hidden sm:table-cell">
+                  <button type="button" onClick={() => toggleSort("type")} className="cursor-pointer hover:underline">
+                    Type {sortKey === "type" ? (sortAsc ? "↑" : "↓") : ""}
+                  </button>
+                </th>
+                <th aria-sort={sortKey === "modified" ? (sortAsc ? "ascending" : "descending") : "none"} className="py-1.5 px-3 font-medium w-40 hidden sm:table-cell">
                   <button type="button" onClick={() => toggleSort("modified")} className="cursor-pointer hover:underline">
                     Modified {sortKey === "modified" ? (sortAsc ? "↑" : "↓") : ""}
                   </button>
@@ -713,6 +748,9 @@ export const FilePane: React.FC<FilePaneProps> = ({
                     </td>
                     <td className="py-1.5 px-3 text-right font-mono" style={{ color: "var(--text-muted)" }}>
                       {entry.is_dir ? "—" : fmtBytes(entry.size)}
+                    </td>
+                    <td className="py-1.5 px-3 hidden sm:table-cell" style={{ color: "var(--text-muted)" }}>
+                      {fileType(entry)}
                     </td>
                     <td className="py-1.5 px-3 hidden sm:table-cell" style={{ color: "var(--text-muted)" }}>
                       {fmtDate(entry.modified_ms)}

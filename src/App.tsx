@@ -50,6 +50,7 @@ import {
   type PlaceItem,
   type TransferProgress,
 } from "./lib/api";
+import { readSort, sortStorageKey, type SortOptions } from "./lib/sort";
 import { FilePane, type IconSet, type ViewMode } from "./components/FilePane";
 import { QuickLookModal } from "./components/QuickLookModal";
 import { BatchRenameModal } from "./components/BatchRenameModal";
@@ -165,6 +166,10 @@ export default function App() {
   const [showHidden, setShowHidden] = useState(false);
   const [leftViewMode, setLeftViewMode] = useState<ViewMode>("list");
   const [rightViewMode, setRightViewMode] = useState<ViewMode>("list");
+  const [leftSort, setLeftSort] = useState<SortOptions>(() => readSort(localStorage.getItem(sortStorageKey("left"))));
+  const [rightSort, setRightSort] = useState<SortOptions>(() => readSort(localStorage.getItem(sortStorageKey("right"))));
+  useEffect(() => { localStorage.setItem(sortStorageKey("left"), JSON.stringify(leftSort)); }, [leftSort]);
+  useEffect(() => { localStorage.setItem(sortStorageKey("right"), JSON.stringify(rightSort)); }, [rightSort]);
   const [leftRefreshTick, setLeftRefreshTick] = useState(0);
   const [rightRefreshTick, setRightRefreshTick] = useState(0);
 
@@ -566,7 +571,9 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (document.activeElement?.tagName || "").toUpperCase();
-      const inInput = tag === "INPUT" || tag === "TEXTAREA";
+      const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+      const sortControl = document.activeElement?.closest("[data-sort-control]");
+      if (sortControl && [" ", "Enter", "ArrowUp", "ArrowDown"].includes(e.key)) return;
 
       if (e.key === "F3") {
         e.preventDefault();
@@ -1338,6 +1345,9 @@ export default function App() {
               historyIdx={activeLeftTab.historyIdx}
               showHidden={showHidden}
               viewMode={leftViewMode}
+              sort={leftSort}
+              onSortChange={setLeftSort}
+              onEntriesChange={setLeftEntries}
               iconSet={iconSet}
               refreshTick={leftRefreshTick}
               selectedPaths={leftSel}
@@ -1371,6 +1381,9 @@ export default function App() {
               historyIdx={rightPane.historyIdx}
               showHidden={showHidden}
               viewMode={rightViewMode}
+              sort={rightSort}
+              onSortChange={setRightSort}
+              onEntriesChange={setRightEntries}
               iconSet={iconSet}
               refreshTick={rightRefreshTick}
               selectedPaths={rightSel}
