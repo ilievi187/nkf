@@ -102,12 +102,22 @@ pub struct TransferProgress {
 #[derive(Serialize)]
 pub struct CompareItem {
     pub name: String,
-    pub status: String, // "only_left" | "only_right" | "different" | "same"
+    pub status: String, // "only_left" | "only_right" | "different" | "same" | "unreadable"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub difference: Option<CompareDifference>,
     pub left_path: Option<String>,
     pub right_path: Option<String>,
     pub left_size: u64,
     pub right_size: u64,
     pub is_dir: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompareDifference {
+    EntryType,
+    Size,
+    Content,
 }
 
 #[derive(Serialize)]
@@ -1877,10 +1887,22 @@ fn get_git_branch(dir: String) -> Option<String> {
 }
 
 #[tauri::command]
-fn compare_folders(left_dir: String, right_dir: String) -> Result<Vec<CompareItem>, String> {
+async fn compare_folders(left_dir: String, right_dir: String) -> Result<Vec<CompareItem>, String> {
+    tauri::async_runtime::spawn_blocking(move || compare_folders_blocking(left_dir, right_dir))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn compare_folders_blocking(left_dir: String, right_dir: String) -> Result<Vec<CompareItem>, String> {
     let left_entries = list_directory(left_dir, true)?;
     let right_entries = list_directory(right_dir, true)?;
+    Ok(compare_folder_entries(left_entries, right_entries))
+}
 
+fn compare_folder_entries(
+    left_entries: Vec<FileEntry>,
+    right_entries: Vec<FileEntry>,
+) -> Vec<CompareItem> {
     let mut left_map: HashMap<String, FileEntry> = HashMap::new();
     for e in left_entries {
         left_map.insert(e.name.clone(), e);
@@ -1905,6 +1927,7 @@ fn compare_folders(left_dir: String, right_dir: String) -> Result<Vec<CompareIte
             (Some(l), None) => items.push(CompareItem {
                 name,
                 status: "only_left".to_string(),
+                difference: None,
                 left_path: Some(l.path.clone()),
                 right_path: None,
                 left_size: l.size,
@@ -1914,6 +1937,7 @@ fn compare_folders(left_dir: String, right_dir: String) -> Result<Vec<CompareIte
             (None, Some(r)) => items.push(CompareItem {
                 name,
                 status: "only_right".to_string(),
+                difference: None,
                 left_path: None,
                 right_path: Some(r.path.clone()),
                 left_size: 0,
@@ -1921,14 +1945,26 @@ fn compare_folders(left_dir: String, right_dir: String) -> Result<Vec<CompareIte
                 is_dir: r.is_dir,
             }),
             (Some(l), Some(r)) => {
-                let status = if l.is_dir != r.is_dir || (!l.is_dir && l.size != r.size) {
-                    "different"
+                let (status, difference) = if l.is_dir != r.is_dir {
+                    ("different", Some(CompareDifference::EntryType))
+                } else if l.is_dir {
+                    ("same", None)
+                } else if l.size != r.size {
+                    ("different", Some(CompareDifference::Size))
                 } else {
-                    "same"
+                    let hashes = hash_file_sha256(Path::new(&l.path)).and_then(|left_hash| {
+                        hash_file_sha256(Path::new(&r.path)).map(|right_hash| (left_hash, right_hash))
+                    });
+                    match hashes {
+                        Ok((left_hash, right_hash)) if left_hash == right_hash => ("same", None),
+                        Ok(_) => ("different", Some(CompareDifference::Content)),
+                        Err(_) => ("unreadable", None),
+                    }
                 };
                 items.push(CompareItem {
                     name,
                     status: status.to_string(),
+                    difference,
                     left_path: Some(l.path.clone()),
                     right_path: Some(r.path.clone()),
                     left_size: l.size,
@@ -1940,7 +1976,7 @@ fn compare_folders(left_dir: String, right_dir: String) -> Result<Vec<CompareIte
         }
     }
 
-    Ok(items)
+    items
 }
 
 pub fn run_mcp_server() {
@@ -1975,7 +2011,7 @@ pub(crate) fn mcp_compare_folders(
     left_dir: String,
     right_dir: String,
 ) -> Result<serde_json::Value, String> {
-    let items = compare_folders(left_dir, right_dir)?;
+    let items = compare_folders_blocking(left_dir, right_dir)?;
     serde_json::to_value(items).map_err(|e| e.to_string())
 }
 
@@ -2151,6 +2187,33 @@ mod tests {
     }
 
     #[test]
+    fn test_compare_folders_keeps_rows_when_a_file_disappears() {
+        let fixture = tempdir().unwrap();
+        let left = fixture.path().join("left");
+        let right = fixture.path().join("right");
+        fs::create_dir(&left).unwrap();
+        fs::create_dir(&right).unwrap();
+        for dir in [&left, &right] {
+            fs::write(dir.join("missing.txt"), b"abc").unwrap();
+            fs::write(dir.join("shared.txt"), b"same").unwrap();
+        }
+
+        let left_entries = list_directory(left.to_string_lossy().into_owned(), true).unwrap();
+        let right_entries = list_directory(right.to_string_lossy().into_owned(), true).unwrap();
+        fs::rename(right.join("missing.txt"), fixture.path().join("moved.txt")).unwrap();
+
+        let rows = compare_folder_entries(left_entries, right_entries);
+        let statuses: Vec<_> = rows
+            .iter()
+            .map(|row| (row.name.as_str(), row.status.as_str()))
+            .collect();
+        assert_eq!(
+            statuses,
+            [("missing.txt", "unreadable"), ("shared.txt", "same")]
+        );
+    }
+
+    #[test]
     fn test_compare_folders_and_git_branch() {
         let d1 = tempdir().unwrap();
         let d2 = tempdir().unwrap();
@@ -2158,19 +2221,35 @@ mod tests {
         fs::write(d2.path().join("shared.txt"), b"same").unwrap();
         fs::write(d1.path().join("diff.txt"), b"short").unwrap();
         fs::write(d2.path().join("diff.txt"), b"much longer").unwrap();
+        let mut content = vec![b'a'; 128 * 1024];
+        fs::write(d1.path().join("same_size.txt"), &content).unwrap();
+        *content.last_mut().unwrap() = b'b';
+        fs::write(d2.path().join("same_size.txt"), &content).unwrap();
         fs::write(d1.path().join("left_only.txt"), b"L").unwrap();
         fs::write(d2.path().join("right_only.txt"), b"R").unwrap();
+        fs::create_dir(d1.path().join("type_mismatch")).unwrap();
+        fs::write(d2.path().join("type_mismatch"), b"R").unwrap();
 
-        let diff = compare_folders(
+        let diff = tauri::async_runtime::block_on(compare_folders(
             d1.path().to_string_lossy().to_string(),
             d2.path().to_string_lossy().to_string(),
-        )
+        ))
         .unwrap();
-        let map: HashMap<String, String> = diff.into_iter().map(|i| (i.name, i.status)).collect();
-        assert_eq!(map.get("shared.txt").map(String::as_str), Some("same"));
-        assert_eq!(map.get("diff.txt").map(String::as_str), Some("different"));
-        assert_eq!(map.get("left_only.txt").map(String::as_str), Some("only_left"));
-        assert_eq!(map.get("right_only.txt").map(String::as_str), Some("only_right"));
+        let map: HashMap<_, _> = diff.iter().map(|i| (i.name.as_str(), i)).collect();
+        assert_eq!(map["shared.txt"].status, "same");
+        assert_eq!(map["diff.txt"].status, "different");
+        assert_eq!(map["diff.txt"].difference, Some(CompareDifference::Size));
+        assert_eq!(map["same_size.txt"].status, "different");
+        assert_eq!(
+            map["same_size.txt"].difference,
+            Some(CompareDifference::Content)
+        );
+        assert_eq!(
+            map["type_mismatch"].difference,
+            Some(CompareDifference::EntryType)
+        );
+        assert_eq!(map["left_only.txt"].status, "only_left");
+        assert_eq!(map["right_only.txt"].status, "only_right");
 
         // Test git branch detection
         let git_dir = d1.path().join(".git");

@@ -71,7 +71,8 @@ export interface TransferProgress {
 
 export interface CompareItem {
   name: string;
-  status: "only_left" | "only_right" | "different" | "same";
+  status: "only_left" | "only_right" | "different" | "same" | "unreadable";
+  difference?: "entry_type" | "size" | "content";
   left_path: string | null;
   right_path: string | null;
   left_size: number;
